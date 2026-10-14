@@ -3,8 +3,11 @@
 
 // Models not yet available on Vertex AI europe-west1.
 // To enable a model once it lands on Vertex EU, remove it from this set.
+// Note: model availability on Vertex EU is separate from per-project quota — a model
+// can be enabled here but still return 429 RESOURCE_EXHAUSTED until quota is granted
+// via https://cloud.google.com/vertex-ai/docs/generative-ai/quotas-genai
 const DISABLED_MODELS = new Set([
-  'claude-opus-4-7', // Not yet on Vertex europe-west1 (as of 2026-04-20)
+  // (empty as of 2026-05-25 — claude-opus-4-7 confirmed available on europe-west1)
 ]);
 
 export function isModelDisabled(model) {
@@ -16,7 +19,12 @@ export function getDisabledModels() {
 }
 
 const MODEL_MAP = {
-  // Opus 4.7 (disabled — see DISABLED_MODELS above)
+  // Opus 4.8 → Opus 4.6 (TEMPORARY ALIAS, added 2026-05-29).
+  // Opus 4.8 is NOT yet on Vertex AI EU (NOT_FOUND in europe-west1 + global). Alias to 4.6 (the
+  // only Opus serving on Vertex EU; 4.7 is quota-blocked) so callers selecting 4.8 are served
+  // instead of getting a 404. TODO: switch to 'claude-opus-4-8' when Vertex EU publishes it.
+  'claude-opus-4-8': 'claude-opus-4-6',
+  // Opus 4.7
   'claude-opus-4-7': 'claude-opus-4-7',
   // Opus 4.6
   'claude-opus-4-6': 'claude-opus-4-6',
@@ -42,4 +50,27 @@ export function translateModel(model) {
   const datePattern = /-(\d{8})$/;
   if (datePattern.test(model)) return model.replace(datePattern, '@$1');
   return model;
+}
+
+// Per-model Vertex region overrides.
+//
+// HARD RULE: EU-only inference. The `global` endpoint is FORBIDDEN — it can
+// route to US regions and violates Woolsocks data-residency policy. Even with
+// proxy-side PII redaction, we keep inference in EU as defense in depth.
+//
+// If a model has 0 default quota in `europe-west1`, the correct fix is to
+// request quota on an EU single region (europe-west1 / europe-west4 / etc.),
+// NOT to fall back to `global`.
+//
+// Currently empty — Opus 4.7 needs an EU quota grant before it works. Until
+// then, callers will get a clean 429 from Vertex (EU region) explaining that
+// quota must be increased.
+const REGION_OVERRIDES = {
+  // No model overrides at present.
+};
+
+export function getRegionForModel(model, defaultRegion) {
+  // Match by translated name OR raw name — translateModel returns same string for opus-4-7.
+  const translated = translateModel(model);
+  return REGION_OVERRIDES[model] || REGION_OVERRIDES[translated] || defaultRegion;
 }

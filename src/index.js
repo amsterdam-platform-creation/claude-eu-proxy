@@ -5,9 +5,9 @@ import express from 'express';
 import { execSync } from 'child_process';
 import { randomUUID } from 'crypto';
 import { PIIPseudonymizer } from './pii.js';
-import { sendMessage, streamMessage } from './vertex.js';
+import { sendMessage, streamMessage, getDefaultRegion } from './vertex.js';
 import { recordToolUse, isOverLimit, getLimit, getStats } from './rate-limiter.js';
-import { translateModel, isModelDisabled, getDisabledModels } from './model-translator.js';
+import { translateModel, isModelDisabled, getDisabledModels, getRegionForModel } from './model-translator.js';
 import {
   recordUsage, getSessionCosts, getPricingTable,
   estimateCost, isExpensiveAllowed, allowExpensiveRequest, resetExpensiveFlag, COST_THRESHOLD,
@@ -255,6 +255,7 @@ function calculateActualCost(response, model) {
   // Get pricing from cost-tracker
   // Default to Opus pricing if model not found
   const VERTEX_EU_PRICING = {
+    'claude-opus-4-8': { input: 5.50, output: 27.50 },
     'claude-opus-4-7': { input: 5.50, output: 27.50 },
     'claude-opus-4-6': { input: 5.50, output: 27.50 },
     'claude-sonnet-4-6': { input: 3.30, output: 16.50 },
@@ -393,13 +394,16 @@ app.post('/v1/messages', async (req, res) => {
     // 2. Translate model name for Vertex AI
     const vertexModel = translateModel(req.body.model);
 
+    // 2a. Resolve region — most models use default (europe-west1); Opus 4.7 → global.
+    const vertexRegion = getRegionForModel(req.body.model, getDefaultRegion());
+
     // 2b. Strip fields not supported by Vertex AI
     const { context_management, ...sanitizedBody } = req.body;
 
     // 3. Handle streaming vs non-streaming
     if (sanitizedBody.stream) {
       req.sanitizedBody = sanitizedBody;
-      return handleStreaming(req, res, processedMessages, pseudonymizer, vertexModel, startTime, requestId, estimate);
+      return handleStreaming(req, res, processedMessages, pseudonymizer, vertexModel, vertexRegion, startTime, requestId, estimate);
     }
 
     // 4. Non-streaming: forward to Vertex AI
@@ -407,7 +411,7 @@ app.post('/v1/messages', async (req, res) => {
       ...sanitizedBody,
       model: vertexModel,
       messages: processedMessages,
-    });
+    }, vertexRegion);
 
     // 5. Record any tool uses in response (for rate limiting)
     recordToolUsesFromResponse(response);
@@ -529,12 +533,12 @@ function depseudonymizeResponse(response, pseudonymizer) {
 // Handle streaming responses — full SSE passthrough with PII redaction on text_delta only.
 // Forwards all event types (thinking_delta, content_block_start, etc.) so extended
 // thinking (effortLevel: "high") works correctly through the proxy.
-async function handleStreaming(req, res, messages, pseudonymizer, vertexModel, startTime, requestId, estimate) {
+async function handleStreaming(req, res, messages, pseudonymizer, vertexModel, vertexRegion, startTime, requestId, estimate) {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
 
-  const stream = streamMessage({ ...(req.sanitizedBody || req.body), model: vertexModel, messages });
+  const stream = streamMessage({ ...(req.sanitizedBody || req.body), model: vertexModel, messages }, vertexRegion);
 
   // Per-block PII buffers keyed by block index (handles interleaved thinking+text blocks)
   const textBuffers = {};

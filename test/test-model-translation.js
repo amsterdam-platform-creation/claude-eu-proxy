@@ -52,14 +52,26 @@ eq('',                 '');
 
 // Disabled models (not yet available on Vertex europe-west1)
 console.log('\nDisabled models:');
-assert(isModelDisabled('claude-opus-4-7'),  'Opus 4.7 is disabled (not on Vertex EU yet)');
+assert(!isModelDisabled('claude-opus-4-7'),  'Opus 4.7 is NOT disabled (available on Vertex EU since 2026-05)');
 assert(!isModelDisabled('claude-opus-4-6'), 'Opus 4.6 is NOT disabled (available on Vertex EU)');
 assert(!isModelDisabled('claude-sonnet-4-6'), 'Sonnet 4.6 is NOT disabled');
 assert(!isModelDisabled('unknown-model'),   'unknown models default to not disabled');
 
 const disabled = getDisabledModels();
 assert(Array.isArray(disabled),                'getDisabledModels returns array');
-assert(disabled.includes('claude-opus-4-7'),   'getDisabledModels includes Opus 4.7');
+assert(disabled.length === 0,                  'getDisabledModels is empty (no models currently blocked)');
+
+// Region overrides — EU-only policy, no model is allowed to route outside EU.
+console.log('\nRegion overrides (EU-only policy):');
+const { getRegionForModel } = await import('../src/model-translator.js');
+assert(getRegionForModel('claude-opus-4-7', 'europe-west1') === 'europe-west1',
+       'Opus 4.7 stays in EU (was global; reverted per hard EU-only rule)');
+assert(getRegionForModel('claude-sonnet-4-6', 'europe-west1') === 'europe-west1',
+       'Sonnet 4.6 keeps default region');
+assert(getRegionForModel('claude-opus-4-6', 'europe-west1') === 'europe-west1',
+       'Opus 4.6 keeps default region');
+assert(getRegionForModel('unknown-model', 'europe-west1') === 'europe-west1',
+       'Unknown models default to the passed-in region');
 
 console.log(`\n📊 Results: ${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);
